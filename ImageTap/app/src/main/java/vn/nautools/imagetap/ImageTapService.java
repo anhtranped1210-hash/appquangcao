@@ -4,12 +4,13 @@ import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorSpace;
+import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.RectF;
 import android.hardware.HardwareBuffer;
-import android.net.Uri;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Display;
@@ -17,135 +18,289 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class ImageTapService extends AccessibilityService {
+    private static final String PREFS = "imagetap";
+    private static final String STEP_COUNT = "step_count";
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private WindowManager wm;
+    private WindowManager windowManager;
     private TextView bubble;
-    private boolean running = false, scanning = false, matched = false;
-    private long lastTap = 0;
-    private Bitmap template;
+    private View menu;
+    private View cropWindow;
+    private boolean running = false;
+    private boolean scanning = false;
+    private int currentStep = 0;
+    private Bitmap captureBitmap;
+    private ImageCropView cropView;
+
     private final Runnable scanLoop = new Runnable() {
         @Override public void run() {
             if (!running || scanning) return;
-            if (template == null) template = loadTemplate();
-            if (template == null) { setBubble("ẢNH?"); running = false; return; }
+            int total = getStepCount();
+            if (currentStep >= total) { finishSequence(); return; }
+            Bitmap target = loadStep(currentStep);
+            if (target == null) { stopSequence("LỖI ẢNH"); return; }
             scanning = true;
+            if (bubble != null) bubble.setVisibility(View.INVISIBLE);
             takeScreenshot(Display.DEFAULT_DISPLAY, worker, new TakeScreenshotCallback() {
                 @Override public void onSuccess(ScreenshotResult result) {
-                    Bitmap shot = null;
-                    HardwareBuffer buffer = result.getHardwareBuffer();
-                    try {
-                        Bitmap hw = Bitmap.wrapHardwareBuffer(buffer, ColorSpace.get(ColorSpace.Named.SRGB));
-                        if (hw != null) shot = hw.copy(Bitmap.Config.ARGB_8888, false);
-                    } catch (Exception ignored) { }
-                    finally { buffer.close(); }
-                    final Bitmap frame = shot;
-                    if (frame == null) { scanning = false; schedule(); return; }
+                    Bitmap frame = copyScreenshot(result);
+                    handler.post(() -> { if (bubble != null) bubble.setVisibility(View.VISIBLE); });
+                    if (frame == null) { target.recycle(); scanning = false; scheduleScan(800); return; }
                     worker.execute(() -> {
-                        int[] point = find(frame, template);
+                        int[] point = find(frame, target);
                         frame.recycle();
+                        target.recycle();
                         handler.post(() -> {
                             scanning = false;
                             if (!running) return;
-                            long now = System.currentTimeMillis();
-                            if (point != null && (!matched || now - lastTap > 1800)) {
-                                matched = true; lastTap = now;
-                                tap(point[0], point[1]); setBubble("ĐÃ CHẠM");
-                            } else if (point == null) { matched = false; setBubble("DÒ ẢNH"); }
-                            schedule();
+                            if (point != null) {
+                                tap(point[0], point[1]);
+                                currentStep++;
+                                if (currentStep >= getStepCount()) finishSequence();
+                                else { setBubble("BƯỚC " + (currentStep + 1) + "/" + getStepCount()); scheduleScan(1000); }
+                            } else {
+                                setBubble("ĐỢI " + (currentStep + 1) + "/" + getStepCount());
+                                scheduleScan(800);
+                            }
                         });
                     });
                 }
                 @Override public void onFailure(int errorCode) {
-                    scanning = false; handler.post(() -> { if (running) { setBubble("LỖI"); schedule(); } });
+                    target.recycle();
+                    handler.post(() -> {
+                        if (bubble != null) bubble.setVisibility(View.VISIBLE);
+                        scanning = false;
+                        if (running) { setBubble("ĐỢI"); scheduleScan(1200); }
+                    });
                 }
             });
         }
     };
 
-    @Override public void onServiceConnected() { super.onServiceConnected(); wm = (WindowManager)getSystemService(WINDOW_SERVICE); showBubble(); }
+    @Override public void onServiceConnected() {
+        super.onServiceConnected();
+        windowManager = (WindowManager)getSystemService(WINDOW_SERVICE);
+        showBubble();
+    }
+
     @Override public void onAccessibilityEvent(android.view.accessibility.AccessibilityEvent event) {
         if (bubble == null && android.provider.Settings.canDrawOverlays(this)) showBubble();
     }
-    @Override public void onInterrupt() { stop(); }
-    @Override public void onDestroy() { stop(); if (bubble != null) try { wm.removeView(bubble); } catch (Exception ignored) {} worker.shutdownNow(); super.onDestroy(); }
+
+    @Override public void onInterrupt() { stopSequence("▶"); }
+
+    @Override public void onDestroy() {
+        stopSequence("▶");
+        removeOverlay(menu); removeOverlay(cropWindow); removeOverlay(bubble);
+        if (captureBitmap != null) captureBitmap.recycle();
+        worker.shutdownNow();
+        super.onDestroy();
+    }
 
     private void showBubble() {
         if (bubble != null || !android.provider.Settings.canDrawOverlays(this)) return;
-        bubble = new TextView(this); bubble.setText("▶"); bubble.setTextColor(Color.WHITE); bubble.setTextSize(15); bubble.setGravity(Gravity.CENTER);
-        bubble.setBackground(makeBackground(0xFF167D6A)); bubble.setElevation(12f);
-        WindowManager.LayoutParams p = new WindowManager.LayoutParams(dp(64), dp(56), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        bubble = new TextView(this);
+        bubble.setText("▶"); bubble.setTextColor(Color.WHITE); bubble.setTextSize(14); bubble.setGravity(Gravity.CENTER);
+        bubble.setBackground(background(0xFF167D6A)); bubble.setElevation(12f);
+        WindowManager.LayoutParams p = new WindowManager.LayoutParams(dp(70), dp(54),
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 android.graphics.PixelFormat.TRANSLUCENT);
         p.gravity = Gravity.TOP | Gravity.END; p.x = dp(12); p.y = dp(180);
         bubble.setOnTouchListener(new View.OnTouchListener() {
             float downX, downY; int startX, startY; boolean moved;
             @Override public boolean onTouch(View v, MotionEvent e) {
-                if (e.getAction() == MotionEvent.ACTION_DOWN) { downX=e.getRawX(); downY=e.getRawY(); startX=p.x; startY=p.y; moved=false; return true; }
+                if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                    downX=e.getRawX(); downY=e.getRawY(); startX=p.x; startY=p.y; moved=false; return true;
+                }
                 if (e.getAction() == MotionEvent.ACTION_MOVE) {
                     float dx=e.getRawX()-downX, dy=e.getRawY()-downY;
                     if (Math.abs(dx)+Math.abs(dy)>12) moved=true;
-                    if (moved) { p.x=Math.max(0,startX-(int)dx); p.y=Math.max(0,startY+(int)dy); wm.updateViewLayout(bubble,p); }
+                    if (moved) { p.x=Math.max(0,startX-(int)dx); p.y=Math.max(0,startY+(int)dy); windowManager.updateViewLayout(bubble,p); }
                     return true;
                 }
-                if (e.getAction() == MotionEvent.ACTION_UP && !moved) toggle(); return true;
+                if (e.getAction() == MotionEvent.ACTION_UP && !moved) {
+                    if (running) stopSequence("▶"); else showMenu();
+                }
+                return true;
             }
         });
-        wm.addView(bubble, p);
+        windowManager.addView(bubble,p);
     }
 
-    private void toggle() {
-        if (running) { stop(); return; }
-        template = loadTemplate();
-        if (template == null) { setBubble("ẢNH?"); return; }
-        running=true; matched=false; lastTap=0; setBubble("DÒ ẢNH"); schedule();
-    }
-    private void stop() { running=false; handler.removeCallbacks(scanLoop); setBubble("▶"); }
-    private void schedule() { if (running) handler.postDelayed(scanLoop, 650); }
-    private void setBubble(String s) { handler.post(() -> { if (bubble != null) bubble.setText(s); }); }
-    private Bitmap loadTemplate() {
-        try {
-            String raw = getSharedPreferences("imagetap", MODE_PRIVATE).getString("template_uri", null);
-            if (raw == null) return null;
-            Bitmap b = BitmapFactory.decodeStream(getContentResolver().openInputStream(Uri.parse(raw)));
-            if (b == null) return null;
-            return b;
-        } catch (Exception e) { return null; }
+    private void showMenu() {
+        removeOverlay(menu);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL); panel.setPadding(dp(10),dp(8),dp(10),dp(8));
+        panel.setBackground(background(0xF21B2824)); panel.setElevation(14f);
+        int count = getStepCount();
+        addMenuButton(panel,"＋  CHỤP BƯỚC MỚI",0xFF167D6A,() -> { hideMenu(); captureNewStep(); });
+        addMenuButton(panel,"▶  CHẠY " + count + " BƯỚC",0xFF275A4C,() -> { hideMenu(); startSequence(); });
+        addMenuButton(panel,"ĐÓNG",0xFF43514B,() -> hideMenu());
+        WindowManager.LayoutParams p=new WindowManager.LayoutParams(dp(224),-2,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                android.graphics.PixelFormat.TRANSLUCENT);
+        p.gravity=Gravity.TOP|Gravity.END; p.x=dp(12); p.y=dp(240);
+        menu=panel; windowManager.addView(menu,p);
     }
 
-    private int[] find(Bitmap screen, Bitmap target) {
-        int sw=screen.getWidth(), sh=screen.getHeight(), tw=target.getWidth(), th=target.getHeight();
-        if (tw < 8 || th < 8 || tw > sw || th > sh) return null;
-        int[] s=new int[sw*sh], t=new int[tw*th]; screen.getPixels(s,0,sw,0,0,sw,sh); target.getPixels(t,0,tw,0,0,tw,th);
-        int nx=9, ny=7, checks=0, badMax=0;
-        int[][] sample=new int[nx*ny][2];
-        for(int j=0;j<ny;j++) for(int i=0;i<nx;i++) { sample[checks][0]=Math.min(tw-1,(i*tw)/(nx-1)); sample[checks][1]=Math.min(th-1,(j*th)/(ny-1)); checks++; }
-        badMax=checks/5;
-        for(int y=0;y<=sh-th;y+=2) for(int x=0;x<=sw-tw;x+=2) {
-            int bad=0;
-            for(int k=0;k<checks;k++) {
-                int tx=sample[k][0], ty=sample[k][1];
-                int a=t[ty*tw+tx], b=s[(y+ty)*sw+x+tx];
-                int d=Math.abs(Color.red(a)-Color.red(b))+Math.abs(Color.green(a)-Color.green(b))+Math.abs(Color.blue(a)-Color.blue(b));
-                if(d>105 && ++bad>badMax) break;
+    private void addMenuButton(LinearLayout panel,String label,int color,Runnable action) {
+        TextView item=new TextView(this); item.setText(label); item.setTextColor(Color.WHITE); item.setTextSize(14);
+        item.setGravity(Gravity.CENTER_VERTICAL); item.setPadding(dp(12),0,dp(12),0); item.setBackground(background(color));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(48)); lp.bottomMargin=dp(6); panel.addView(item,lp);
+        item.setOnClickListener(v -> action.run());
+    }
+
+    private void hideMenu() { removeOverlay(menu); menu=null; }
+
+    private void captureNewStep() {
+        if (getStepCount() >= 30) { setBubble("ĐỦ 30"); return; }
+        scanning=true;
+        if (bubble != null) bubble.setVisibility(View.INVISIBLE);
+        takeScreenshot(Display.DEFAULT_DISPLAY,worker,new TakeScreenshotCallback() {
+            @Override public void onSuccess(ScreenshotResult result) {
+                Bitmap shot=copyScreenshot(result);
+                handler.post(() -> {
+                    scanning=false;
+                    if (bubble != null) bubble.setVisibility(View.VISIBLE);
+                    if (shot == null) { setBubble("LỖI"); return; }
+                    showCropWindow(shot);
+                });
             }
-            if(bad<=badMax) return new int[]{x+tw/2,y+th/2};
+            @Override public void onFailure(int errorCode) {
+                handler.post(() -> { scanning=false; if (bubble!=null) bubble.setVisibility(View.VISIBLE); setBubble("LỖI"); });
+            }
+        });
+    }
+
+    private Bitmap copyScreenshot(ScreenshotResult result) {
+        HardwareBuffer buffer=result.getHardwareBuffer();
+        try {
+            Bitmap hardware=Bitmap.wrapHardwareBuffer(buffer, ColorSpace.get(ColorSpace.Named.SRGB));
+            return hardware==null?null:hardware.copy(Bitmap.Config.ARGB_8888,false);
+        } catch (Exception e) { return null; }
+        finally { buffer.close(); }
+    }
+
+    private void showCropWindow(Bitmap shot) {
+        captureBitmap=shot;
+        FrameLayout root=new FrameLayout(this);
+        root.setBackgroundColor(Color.BLACK);
+        cropView=new ImageCropView(this,shot);
+        root.addView(cropView,new FrameLayout.LayoutParams(-1,-1));
+        TextView title=new TextView(this); title.setText("Kéo khung ôm vùng cần nhận dạng"); title.setTextColor(Color.WHITE);
+        title.setTextSize(15); title.setGravity(Gravity.CENTER); title.setBackgroundColor(0xE61B2824);
+        FrameLayout.LayoutParams top=new FrameLayout.LayoutParams(-1,dp(54),Gravity.TOP); root.addView(title,top);
+        LinearLayout footer=new LinearLayout(this); footer.setOrientation(LinearLayout.HORIZONTAL); footer.setPadding(dp(8),dp(8),dp(8),dp(8)); footer.setBackgroundColor(0xF21B2824);
+        TextView cancel=footerButton("HỦY",0xFF43514B); TextView save=footerButton("LƯU BƯỚC",0xFF167D6A);
+        footer.addView(cancel,new LinearLayout.LayoutParams(0,dp(50),1));
+        LinearLayout.LayoutParams saveLp=new LinearLayout.LayoutParams(0,dp(50),1); saveLp.leftMargin=dp(8); footer.addView(save,saveLp);
+        FrameLayout.LayoutParams bottom=new FrameLayout.LayoutParams(-1,dp(66),Gravity.BOTTOM); root.addView(footer,bottom);
+        cancel.setOnClickListener(v -> closeCropWindow());
+        save.setOnClickListener(v -> saveCapturedStep());
+        WindowManager.LayoutParams lp=new WindowManager.LayoutParams(-1,-1,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN|WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                android.graphics.PixelFormat.TRANSLUCENT);
+        lp.gravity=Gravity.TOP|Gravity.START;
+        cropWindow=root; windowManager.addView(cropWindow,lp);
+    }
+
+    private TextView footerButton(String text,int color) {
+        TextView b=new TextView(this); b.setText(text); b.setTextColor(Color.WHITE); b.setTextSize(14);
+        b.setTypeface(null,1); b.setGravity(Gravity.CENTER); b.setBackground(background(color)); return b;
+    }
+
+    private void saveCapturedStep() {
+        if (captureBitmap==null||cropView==null) return;
+        RectF selection=cropView.getSelection();
+        if (selection==null || selection.width()<dp(12) || selection.height()<dp(12)) { setBubble("CHỌN VÙNG"); return; }
+        int left=Math.max(0,Math.round(selection.left/cropView.getWidth()*captureBitmap.getWidth()));
+        int top=Math.max(0,Math.round(selection.top/cropView.getHeight()*captureBitmap.getHeight()));
+        int right=Math.min(captureBitmap.getWidth(),Math.round(selection.right/cropView.getWidth()*captureBitmap.getWidth()));
+        int bottom=Math.min(captureBitmap.getHeight(),Math.round(selection.bottom/cropView.getHeight()*captureBitmap.getHeight()));
+        if (right-left<8||bottom-top<8) { setBubble("VÙNG QUÁ NHỎ"); return; }
+        Bitmap crop=Bitmap.createBitmap(captureBitmap,left,top,right-left,bottom-top);
+        int step=getStepCount()+1;
+        File dir=new File(getFilesDir(),"steps"); if (!dir.exists()) dir.mkdirs();
+        File out=stepFile(step);
+        try (FileOutputStream stream=new FileOutputStream(out)) {
+            crop.compress(Bitmap.CompressFormat.PNG,100,stream); stream.flush();
+            getSharedPreferences(PREFS,MODE_PRIVATE).edit().putInt(STEP_COUNT,step).apply();
+            closeCropWindow(); setBubble("ĐÃ LƯU " + step);
+        } catch (Exception e) { setBubble("LỖI LƯU"); }
+        crop.recycle();
+    }
+
+    private void closeCropWindow() {
+        removeOverlay(cropWindow); cropWindow=null; cropView=null;
+        if (captureBitmap!=null) { captureBitmap.recycle(); captureBitmap=null; }
+    }
+
+    private void startSequence() {
+        int count=getStepCount();
+        if (count==0) { setBubble("0 BƯỚC"); return; }
+        running=true; currentStep=0; scanning=false;
+        setBubble("BƯỚC 1/"+count); scheduleScan(100);
+    }
+
+    private void stopSequence(String text) {
+        running=false; scanning=false; handler.removeCallbacks(scanLoop); setBubble(text);
+    }
+
+    private void finishSequence() { stopSequence("XONG"); }
+    private void scheduleScan(long delay) { if (running) handler.postDelayed(scanLoop,delay); }
+    private void setBubble(String text) { handler.post(() -> { if (bubble!=null) bubble.setText(text); }); }
+    private int getStepCount() { return getSharedPreferences(PREFS,MODE_PRIVATE).getInt(STEP_COUNT,0); }
+    private File stepFile(int step) { return new File(new File(getFilesDir(),"steps"),"step-"+step+".png"); }
+    private Bitmap loadStep(int step) { return BitmapFactory.decodeFile(stepFile(step+1).getAbsolutePath()); }
+
+    private int[] find(Bitmap screen,Bitmap target) {
+        int sw=screen.getWidth(),sh=screen.getHeight(),tw=target.getWidth(),th=target.getHeight();
+        if (tw<8||th<8||tw>sw||th>sh) return null;
+        int[] s=new int[sw*sh],t=new int[tw*th];
+        screen.getPixels(s,0,sw,0,0,sw,sh); target.getPixels(t,0,tw,0,0,tw,th);
+        int nx=11,ny=9,total=nx*ny,k=0; int[][] points=new int[total][2];
+        for(int j=0;j<ny;j++) for(int i=0;i<nx;i++) {
+            points[k][0]=Math.min(tw-1,(i*tw)/(nx-1)); points[k][1]=Math.min(th-1,(j*th)/(ny-1)); k++;
+        }
+        int allowedMismatch=total/10;
+        for(int y=0;y<=sh-th;y+=3) for(int x=0;x<=sw-tw;x+=3) {
+            int mismatch=0;
+            for(int n=0;n<total;n++) {
+                int px=points[n][0],py=points[n][1];
+                int a=t[py*tw+px],b=s[(y+py)*sw+x+px];
+                int delta=Math.abs(Color.red(a)-Color.red(b))+Math.abs(Color.green(a)-Color.green(b))+Math.abs(Color.blue(a)-Color.blue(b));
+                if(delta>120&&++mismatch>allowedMismatch) break;
+            }
+            if(mismatch<=allowedMismatch) return new int[]{x+tw/2,y+th/2};
         }
         return null;
     }
 
     private void tap(int x,int y) {
         Path path=new Path(); path.moveTo(x,y);
-        GestureDescription gesture=new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(path,0,75)).build();
+        GestureDescription gesture=new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path,0,80)).build();
         dispatchGesture(gesture,null,null);
     }
-    private android.graphics.drawable.GradientDrawable makeBackground(int color) {
-        android.graphics.drawable.GradientDrawable d=new android.graphics.drawable.GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(18)); d.setStroke(dp(1),0x66FFFFFF); return d;
+
+    private void removeOverlay(View view) {
+        if(view!=null&&windowManager!=null) try { windowManager.removeView(view); } catch(Exception ignored) { }
+    }
+    private android.graphics.drawable.GradientDrawable background(int color) {
+        android.graphics.drawable.GradientDrawable d=new android.graphics.drawable.GradientDrawable();
+        d.setColor(color); d.setCornerRadius(dp(16)); d.setStroke(dp(1),0x55FFFFFF); return d;
     }
     private int dp(int x) { return (int)(x*getResources().getDisplayMetrics().density+0.5f); }
 }

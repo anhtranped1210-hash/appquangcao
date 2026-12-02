@@ -1,21 +1,16 @@
 # ImageTap
 
-Ứng dụng Android dò ảnh mẫu trên màn hình và chạm vào tâm vùng khớp. Tương thích Android 11 trở lên (API 30+).
+ImageTap records a sequence of screen regions and taps them in order. It targets Android 11 and later (API 30+).
 
-## Mở và xuất APK
+## Build the APK
 
-1. Giải nén thư mục `ImageTap`.
-2. Mở Android Studio, chọn **Open**, rồi chọn thư mục `ImageTap`.
-3. Chờ Gradle đồng bộ. Nếu Android Studio hỏi cài Android SDK Platform 35, chọn cài đặt.
-4. Chọn **Build > Build Bundle(s) / APK(s) > Build APK(s)**.
-5. APK debug nằm tại `app/build/outputs/apk/debug/app-debug.apk`.
+Open this directory in Android Studio, install Android SDK Platform 35 if prompted, then select **Build > Build APK(s)**. The debug APK is created at `app/build/outputs/apk/debug/app-debug.apk`.
 
-## Cài đặt và sử dụng
+## Use
 
-1. Cài APK, mở ImageTap.
-2. Chọn ảnh mẫu. Nên dùng ảnh cắt từ đúng màn hình trên cùng thiết bị để kích thước và màu sắc trùng nhau.
-3. Bật quyền Trợ năng của ImageTap trong Cài đặt Android.
-4. Cho phép hiển thị trên ứng dụng khác.
-5. Mở ứng dụng cần thao tác, chạm nút nổi để bắt đầu dò; chạm lại để dừng.
+1. Install the APK. Open ImageTap and enable its Accessibility service and floating-window permission.
+2. Open the app where you want to automate taps. Tap the floating button, then **CHỤP BƯỚC MỚI**.
+3. Drag a box around the image/button to recognize, then save. Repeat in the order you want the steps to run.
+4. Tap the floating button and choose **CHẠY**. Tap the floating button again to stop.
 
-Ảnh được xử lý cục bộ. Việc chụp màn hình và chạm được thực hiện qua AccessibilityService của Android. Một số ứng dụng bảo vệ nội dung hoặc chặn screenshot có thể không tương thích. Bản hiện tại dò ảnh ở kích thước đã chọn, lấy mẫu màu theo lưới và yêu cầu độ tương đồng cao.
+Each step matches the selected screen crop and taps its center. The app polls in order and waits for the next step's image to appear. Capture and matching run locally on the device. Some secure screens prevent screenshots; similar repeated images can be ambiguous. Keep the target app's screen size and layout unchanged between capture and use.

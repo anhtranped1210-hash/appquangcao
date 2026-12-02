@@ -1,3 +1,3 @@
 <resources>
-    <string name="service_description">Dò ảnh mẫu trên màn hình và chạm vào tâm ảnh khi bật nút nổi.</string>
+    <string name="service_description">Chụp màn hình, nhận dạng các vùng đã chọn và chạm theo thứ tự khi người dùng bật chạy.</string>
 </resources>
