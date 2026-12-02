@@ -13,10 +13,11 @@ jobs:
           java-version: '17'
       - name: Extract project
         run: unzip -o AutoClose-V1.zip
-      - name: Apply V1.2 patches
+      - name: Apply V1.3 patches
         run: |
           python3 patches/v1.1.py
           python3 patches/v1.2.py
+          python3 patches/v1.3.py
       - name: Install Android SDK components
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
@@ -29,6 +30,6 @@ jobs:
         run: gradle :app:assembleDebug --no-daemon --stacktrace
       - uses: actions/upload-artifact@v4
         with:
-          name: AutoClose-V1.2-APK
+          name: AutoClose-V1.3-APK
           path: AutoClose-V1/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
