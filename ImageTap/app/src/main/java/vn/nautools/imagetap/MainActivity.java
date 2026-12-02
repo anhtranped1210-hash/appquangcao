@@ -2,7 +2,10 @@ package vn.nautools.imagetap;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.Settings;
@@ -14,8 +17,11 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 
 public class MainActivity extends Activity {
+    private static final int PICK_IMAGES=41;
     private static final String PREFS="imagetap";
     private static final String STEP_COUNT="step_count";
     private LinearLayout stepsList;
@@ -28,8 +34,11 @@ public class MainActivity extends Activity {
         TextView title=new TextView(this); title.setText("ImageTap"); title.setTextSize(30);
         title.setTextColor(0xFF173A32); title.setTypeface(null,1); page.addView(title);
         TextView intro=new TextView(this);
-        intro.setText("Tạo chuỗi chạm theo ảnh. Mở ứng dụng cần thao tác, chạm nút nổi để chụp từng bước theo đúng thứ tự.");
+        intro.setText("Mỗi ảnh là một bước click. Chọn nhiều ảnh cùng lúc theo thứ tự, hoặc chụp vùng ngay trong app đích bằng nút nổi.");
         intro.setTextSize(15); intro.setTextColor(0xFF46534F); intro.setPadding(0,dp(8),0,dp(14)); page.addView(intro);
+
+        Button chooseImages=button("Chọn nhiều ảnh mẫu"); page.addView(chooseImages);
+        chooseImages.setOnClickListener(v -> chooseImages());
 
         Button accessibility=button("Bật quyền Trợ năng"); page.addView(accessibility);
         accessibility.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
@@ -50,7 +59,7 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Hủy",null).setPositiveButton("Xóa",(d,w)->clearSteps()).show());
 
         TextView help=new TextView(this);
-        help.setText("Cách dùng\n1. Bật Trợ năng và quyền nút nổi.\n2. Mở app cần thao tác. Chạm nút nổi → CHỤP BƯỚC MỚI. Kéo khung quanh nút hoặc hình cần nhận ra rồi lưu.\n3. Chụp các bước theo thứ tự. Chạm nút nổi → CHẠY. Bấm nút nổi lần nữa để dừng.\n\nMỗi bước chạm vào tâm vùng đã chọn. Giữ nguyên độ phân giải và cách hiển thị của app trong lúc chạy.");
+        help.setText("Ảnh được thêm theo thứ tự đã chọn. Mỗi bước chạm vào tâm ảnh/vùng đã chọn. Để nhận diện chính xác, ảnh mẫu cần được cắt đúng kích thước như vùng trên màn hình.");
         help.setTextSize(13); help.setTextColor(0xFF64706B); help.setPadding(0,dp(10),0,dp(4)); page.addView(help);
         setContentView(page); renderSteps();
     }
@@ -81,6 +90,51 @@ public class MainActivity extends Activity {
         getSharedPreferences(PREFS,MODE_PRIVATE).edit().putInt(STEP_COUNT,0).apply();renderSteps();
         Toast.makeText(this,"Đã xóa kịch bản",Toast.LENGTH_SHORT).show();
     }
+
+    private void chooseImages(){
+        Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        pick.setType("image/*"); pick.addCategory(Intent.CATEGORY_OPENABLE);
+        pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);
+        pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivityForResult(pick,PICK_IMAGES);
+    }
+
+    @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
+        super.onActivityResult(requestCode,resultCode,data);
+        if(requestCode!=PICK_IMAGES||resultCode!=RESULT_OK||data==null)return;
+        int added=0,failed=0;
+        ClipData selected=data.getClipData();
+        if(selected!=null){
+            for(int i=0;i<selected.getItemCount();i++){
+                if(getStepCount()>=30){failed+=selected.getItemCount()-i;break;}
+                if(appendImage(selected.getItemAt(i).getUri()))added++;else failed++;
+            }
+        } else if(data.getData()!=null){
+            if(appendImage(data.getData()))added++;else failed++;
+        }
+        renderSteps();
+        String message=added+" ảnh đã thêm thành "+added+" bước"+(failed>0?"; "+failed+" ảnh không thêm được":"");
+        Toast.makeText(this,message,Toast.LENGTH_LONG).show();
+    }
+
+    private boolean appendImage(Uri uri){
+        Bitmap image=null;
+        try(InputStream stream=getContentResolver().openInputStream(uri)){
+            image=BitmapFactory.decodeStream(stream);
+            if(image==null)return false;
+            int next=getStepCount()+1;
+            File dir=new File(getFilesDir(),"steps");if(!dir.exists()&&!dir.mkdirs())return false;
+            try(FileOutputStream out=new FileOutputStream(new File(dir,"step-"+next+".png"))){
+                if(!image.compress(Bitmap.CompressFormat.PNG,100,out))return false;
+                out.flush();
+            }
+            getSharedPreferences(PREFS,MODE_PRIVATE).edit().putInt(STEP_COUNT,next).apply();
+            return true;
+        }catch(Exception e){return false;}
+        finally{if(image!=null)image.recycle();}
+    }
+
+    private int getStepCount(){return getSharedPreferences(PREFS,MODE_PRIVATE).getInt(STEP_COUNT,0);}
 
     private Button button(String label){Button b=new Button(this);b.setText(label);b.setAllCaps(false);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(48));lp.bottomMargin=dp(6);b.setLayoutParams(lp);return b;}
     private int dp(int value){return (int)(value*getResources().getDisplayMetrics().density+0.5f);}
