@@ -288,24 +288,27 @@ public class ImageTapService extends AccessibilityService {
     private Bitmap loadStep(int step) { return BitmapFactory.decodeFile(stepFile(step+1).getAbsolutePath()); }
 
     private int[] find(Bitmap screen,Bitmap target) {
-        float[] scales={1f,0.9f,1.1f,0.8f,1.2f,0.7f,1.3f};
+        float[] scales={1f,0.9f,1.1f,0.8f,1.2f,0.7f,1.3f,0.6f,0.5f,0.4f,0.3f,0.25f,1.4f,1.5f};
+        int sw=screen.getWidth(),sh=screen.getHeight();
+        int[] screenPixels=new int[sw*sh];
+        screen.getPixels(screenPixels,0,sw,0,0,sw,sh);
         for(float scale:scales) {
             int tw=Math.max(8,Math.round(target.getWidth()*scale));
             int th=Math.max(8,Math.round(target.getHeight()*scale));
-            if(tw>screen.getWidth()||th>screen.getHeight()) continue;
+            if(tw>sw||th>sh) continue;
             Bitmap variant=(tw==target.getWidth()&&th==target.getHeight())
                     ?target:Bitmap.createScaledBitmap(target,tw,th,true);
-            int[] point=findAtScale(screen,variant);
+            int[] point=findAtScale(screenPixels,sw,sh,variant);
             if(variant!=target) variant.recycle();
             if(point!=null) return point;
         }
         return null;
     }
 
-    private int[] findAtScale(Bitmap screen,Bitmap target) {
-        int sw=screen.getWidth(),sh=screen.getHeight(),tw=target.getWidth(),th=target.getHeight();
-        int[] s=new int[sw*sh],t=new int[tw*th];
-        screen.getPixels(s,0,sw,0,0,sw,sh); target.getPixels(t,0,tw,0,0,tw,th);
+    private int[] findAtScale(int[] screenPixels,int sw,int sh,Bitmap target) {
+        int tw=target.getWidth(),th=target.getHeight();
+        int[] t=new int[tw*th];
+        target.getPixels(t,0,tw,0,0,tw,th);
         int nx=Math.min(9,tw),ny=Math.min(7,th),total=nx*ny,k=0;
         int[][] points=new int[total][2];
         for(int j=0;j<ny;j++) for(int i=0;i<nx;i++) {
@@ -316,7 +319,7 @@ public class ImageTapService extends AccessibilityService {
             int mismatch=0;
             for(int n=0;n<total;n++) {
                 int px=points[n][0],py=points[n][1];
-                int a=t[py*tw+px],b=s[(y+py)*sw+x+px];
+                int a=t[py*tw+px],b=screenPixels[(y+py)*sw+x+px];
                 int delta=Math.abs(Color.red(a)-Color.red(b))+Math.abs(Color.green(a)-Color.green(b))+Math.abs(Color.blue(a)-Color.blue(b));
                 if(delta>125&&++mismatch>allowedMismatch) break;
             }
@@ -324,7 +327,7 @@ public class ImageTapService extends AccessibilityService {
                 for(int oy=-3;oy<=3;oy++) for(int ox=-3;ox<=3;ox++) {
                     int exactX=x+ox,exactY=y+oy;
                     if(exactX>=0&&exactY>=0&&exactX+tw<=sw&&exactY+th<=sh
-                            &&verifyCandidate(s,t,sw,tw,th,exactX,exactY))
+                            &&verifyCandidate(screenPixels,t,sw,tw,th,exactX,exactY))
                         return new int[]{exactX+tw/2,exactY+th/2};
                 }
             }
