@@ -59,7 +59,7 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Hủy",null).setPositiveButton("Xóa",(d,w)->clearSteps()).show());
 
         TextView help=new TextView(this);
-        help.setText("Ảnh được thêm theo thứ tự đã chọn. Mỗi bước chạm vào tâm ảnh/vùng đã chọn. Để nhận diện chính xác, ảnh mẫu cần được cắt đúng kích thước như vùng trên màn hình.");
+        help.setText("Ảnh được thêm theo thứ tự đã chọn. Khi chạy, app chờ ảnh của bước hiện tại và xác nhận khớp hai lần trước khi chạm. Trong menu nút nổi, chọn chạy một lần hoặc lặp liên tục; chạm nút nổi khi đang chạy để dừng.");
         help.setTextSize(13); help.setTextColor(0xFF64706B); help.setPadding(0,dp(10),0,dp(4)); page.addView(help);
         setContentView(page); renderSteps();
     }

@@ -37,6 +37,10 @@ public class ImageTapService extends AccessibilityService {
     private View cropWindow;
     private boolean running = false;
     private boolean scanning = false;
+    private boolean repeatSequence = false;
+    private int confirmedMatches = 0;
+    private int pendingX = -1;
+    private int pendingY = -1;
     private int currentStep = 0;
     private Bitmap captureBitmap;
     private ImageCropView cropView;
@@ -54,7 +58,7 @@ public class ImageTapService extends AccessibilityService {
                 @Override public void onSuccess(ScreenshotResult result) {
                     Bitmap frame = copyScreenshot(result);
                     handler.post(() -> { if (bubble != null) bubble.setVisibility(View.VISIBLE); });
-                    if (frame == null) { target.recycle(); scanning = false; scheduleScan(800); return; }
+                    if (frame == null) { target.recycle(); scanning = false; confirmedMatches = 0; scheduleScan(800); return; }
                     worker.execute(() -> {
                         int[] point = find(frame, target);
                         frame.recycle();
@@ -62,12 +66,26 @@ public class ImageTapService extends AccessibilityService {
                         handler.post(() -> {
                             scanning = false;
                             if (!running) return;
-                            if (point != null) {
+                            if (point != null && confirmedMatches == 0) {
+                                pendingX=point[0]; pendingY=point[1]; confirmedMatches=1;
+                                setBubble("KIỂM TRA " + (currentStep + 1) + "/" + getStepCount());
+                                scheduleScan(300);
+                            } else if (point != null && Math.abs(point[0]-pendingX)<=6 && Math.abs(point[1]-pendingY)<=6) {
+                                confirmedMatches=0; pendingX=-1; pendingY=-1;
                                 tap(point[0], point[1]);
                                 currentStep++;
-                                if (currentStep >= getStepCount()) finishSequence();
+                                if (currentStep >= getStepCount() && repeatSequence) {
+                                    currentStep=0;
+                                    setBubble("LẶP 1/" + getStepCount());
+                                    scheduleScan(1000);
+                                } else if (currentStep >= getStepCount()) finishSequence();
                                 else { setBubble("BƯỚC " + (currentStep + 1) + "/" + getStepCount()); scheduleScan(1000); }
+                            } else if (point != null) {
+                                pendingX=point[0]; pendingY=point[1]; confirmedMatches=1;
+                                setBubble("KIỂM TRA " + (currentStep + 1) + "/" + getStepCount());
+                                scheduleScan(300);
                             } else {
+                                confirmedMatches=0; pendingX=-1; pendingY=-1;
                                 setBubble("ĐỢI " + (currentStep + 1) + "/" + getStepCount());
                                 scheduleScan(800);
                             }
@@ -79,6 +97,7 @@ public class ImageTapService extends AccessibilityService {
                     handler.post(() -> {
                         if (bubble != null) bubble.setVisibility(View.VISIBLE);
                         scanning = false;
+                        confirmedMatches=0; pendingX=-1; pendingY=-1;
                         if (running) { setBubble("ĐỢI"); scheduleScan(1200); }
                     });
                 }
@@ -144,7 +163,8 @@ public class ImageTapService extends AccessibilityService {
         panel.setBackground(background(0xF21B2824)); panel.setElevation(14f);
         int count = getStepCount();
         addMenuButton(panel,"＋  CHỤP BƯỚC MỚI",0xFF167D6A,() -> { hideMenu(); captureNewStep(); });
-        addMenuButton(panel,"▶  CHẠY " + count + " BƯỚC",0xFF275A4C,() -> { hideMenu(); startSequence(); });
+        addMenuButton(panel,"▶  CHẠY MỘT LẦN · " + count + " BƯỚC",0xFF275A4C,() -> { hideMenu(); startSequence(false); });
+        addMenuButton(panel,"∞  LẶP LIÊN TỤC · " + count + " BƯỚC",0xFF315F50,() -> { hideMenu(); startSequence(true); });
         addMenuButton(panel,"ĐÓNG",0xFF43514B,() -> hideMenu());
         WindowManager.LayoutParams p=new WindowManager.LayoutParams(dp(224),-2,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -247,15 +267,17 @@ public class ImageTapService extends AccessibilityService {
         if (captureBitmap!=null) { captureBitmap.recycle(); captureBitmap=null; }
     }
 
-    private void startSequence() {
+    private void startSequence(boolean repeat) {
         int count=getStepCount();
         if (count==0) { setBubble("0 BƯỚC"); return; }
-        running=true; currentStep=0; scanning=false;
+        running=true; repeatSequence=repeat; currentStep=0; scanning=false;
+        confirmedMatches=0; pendingX=-1; pendingY=-1;
         setBubble("BƯỚC 1/"+count); scheduleScan(100);
     }
 
     private void stopSequence(String text) {
-        running=false; scanning=false; handler.removeCallbacks(scanLoop); setBubble(text);
+        running=false; scanning=false; repeatSequence=false; confirmedMatches=0; pendingX=-1; pendingY=-1;
+        handler.removeCallbacks(scanLoop); setBubble(text);
     }
 
     private void finishSequence() { stopSequence("XONG"); }
@@ -270,22 +292,41 @@ public class ImageTapService extends AccessibilityService {
         if (tw<8||th<8||tw>sw||th>sh) return null;
         int[] s=new int[sw*sh],t=new int[tw*th];
         screen.getPixels(s,0,sw,0,0,sw,sh); target.getPixels(t,0,tw,0,0,tw,th);
-        int nx=11,ny=9,total=nx*ny,k=0; int[][] points=new int[total][2];
+        int nx=Math.min(13,tw),ny=Math.min(11,th),total=nx*ny,k=0; int[][] points=new int[total][2];
         for(int j=0;j<ny;j++) for(int i=0;i<nx;i++) {
             points[k][0]=Math.min(tw-1,(i*tw)/(nx-1)); points[k][1]=Math.min(th-1,(j*th)/(ny-1)); k++;
         }
-        int allowedMismatch=total/10;
+        int allowedMismatch=Math.max(4,total/10);
         for(int y=0;y<=sh-th;y+=3) for(int x=0;x<=sw-tw;x+=3) {
             int mismatch=0;
             for(int n=0;n<total;n++) {
                 int px=points[n][0],py=points[n][1];
                 int a=t[py*tw+px],b=s[(y+py)*sw+x+px];
                 int delta=Math.abs(Color.red(a)-Color.red(b))+Math.abs(Color.green(a)-Color.green(b))+Math.abs(Color.blue(a)-Color.blue(b));
-                if(delta>120&&++mismatch>allowedMismatch) break;
+                if(delta>90&&++mismatch>allowedMismatch) break;
             }
-            if(mismatch<=allowedMismatch) return new int[]{x+tw/2,y+th/2};
+            if(mismatch<=allowedMismatch) {
+                for(int oy=-2;oy<=2;oy++) for(int ox=-2;ox<=2;ox++) {
+                    int exactX=x+ox,exactY=y+oy;
+                    if(exactX>=0&&exactY>=0&&exactX+tw<=sw&&exactY+th<=sh
+                            &&verifyCandidate(s,t,sw,tw,th,exactX,exactY))
+                        return new int[]{exactX+tw/2,exactY+th/2};
+                }
+            }
         }
         return null;
+    }
+
+    private boolean verifyCandidate(int[] screen,int[] target,int sw,int tw,int th,int x,int y) {
+        int nx=Math.min(21,tw),ny=Math.min(19,th),total=nx*ny,mismatch=0;
+        int allowed=Math.max(4,total/30);
+        for(int j=0;j<ny;j++) for(int i=0;i<nx;i++) {
+            int px=Math.min(tw-1,(i*tw)/(nx-1)),py=Math.min(th-1,(j*th)/(ny-1));
+            int a=target[py*tw+px],b=screen[(y+py)*sw+x+px];
+            int delta=Math.abs(Color.red(a)-Color.red(b))+Math.abs(Color.green(a)-Color.green(b))+Math.abs(Color.blue(a)-Color.blue(b));
+            if(delta>55 && ++mismatch>allowed) return false;
+        }
+        return true;
     }
 
     private void tap(int x,int y) {

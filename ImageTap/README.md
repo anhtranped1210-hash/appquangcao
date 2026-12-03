@@ -11,6 +11,6 @@ Open this directory in Android Studio, install Android SDK Platform 35 if prompt
 1. Install the APK. Open ImageTap and enable its Accessibility service and floating-window permission.
 2. Select **Chọn nhiều ảnh mẫu** to add several prepared image crops in one pick, in selection order. Each image becomes one step.
 3. Or open the target app, tap the floating button, choose **CHỤP BƯỚC MỚI**, drag a box around the image/button, and save. Repeat for more steps.
-4. Tap the floating button and choose **CHẠY**. It waits for each step's image in order and taps the center. Tap the floating button again to stop.
+4. Tap the floating button and choose **CHẠY MỘT LẦN** or **LẶP LIÊN TỤC**. It waits for each step's image in order, confirms the match in two consecutive scans, then taps the center. Tap the floating button while running to stop.
 
 Each step matches the selected screen crop and taps its center. Prepared images need to match the on-screen region's size and appearance. Capture and matching run locally on the device. Some secure screens prevent screenshots; similar repeated images can be ambiguous. Keep the target app's screen size and layout unchanged between capture and use.
