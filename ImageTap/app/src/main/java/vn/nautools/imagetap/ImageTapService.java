@@ -23,6 +23,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.util.ArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -309,25 +310,20 @@ public class ImageTapService extends AccessibilityService {
         int tw=target.getWidth(),th=target.getHeight();
         int[] t=new int[tw*th];
         target.getPixels(t,0,tw,0,0,tw,th);
-        int nx=Math.min(9,tw),ny=Math.min(7,th),total=nx*ny,k=0;
-        int[][] points=new int[total][2];
-        for(int j=0;j<ny;j++) for(int i=0;i<nx;i++) {
-            points[k][0]=Math.min(tw-1,(i*tw)/(nx-1)); points[k][1]=Math.min(th-1,(j*th)/(ny-1)); k++;
-        }
-        int allowedMismatch=Math.max(5,total/3);
+        int[][] features=extractFeatures(t,tw,th);
+        int total=features.length;
+        int allowedMismatch=Math.max(2,total/8);
         for(int y=0;y<=sh-th;y+=4) for(int x=0;x<=sw-tw;x+=4) {
             int mismatch=0;
-            for(int n=0;n<total;n++) {
-                int px=points[n][0],py=points[n][1];
-                int a=t[py*tw+px],b=screenPixels[(y+py)*sw+x+px];
-                int delta=Math.abs(Color.red(a)-Color.red(b))+Math.abs(Color.green(a)-Color.green(b))+Math.abs(Color.blue(a)-Color.blue(b));
-                if(delta>125&&++mismatch>allowedMismatch) break;
+            for(int[] feature:features) {
+                int a=feature[2],b=screenPixels[(y+feature[1])*sw+x+feature[0]];
+                if(colorDistance(a,b)>230&&++mismatch>allowedMismatch) break;
             }
             if(mismatch<=allowedMismatch) {
                 for(int oy=-3;oy<=3;oy++) for(int ox=-3;ox<=3;ox++) {
                     int exactX=x+ox,exactY=y+oy;
                     if(exactX>=0&&exactY>=0&&exactX+tw<=sw&&exactY+th<=sh
-                            &&verifyCandidate(screenPixels,t,sw,tw,th,exactX,exactY))
+                            &&verifyCandidate(screenPixels,sw,features,exactX,exactY))
                         return new int[]{exactX+tw/2,exactY+th/2};
                 }
             }
@@ -335,16 +331,48 @@ public class ImageTapService extends AccessibilityService {
         return null;
     }
 
-    private boolean verifyCandidate(int[] screen,int[] target,int sw,int tw,int th,int x,int y) {
-        int nx=Math.min(15,tw),ny=Math.min(13,th),total=nx*ny,mismatch=0;
-        int allowed=Math.max(5,total/8);
+    private int[][] extractFeatures(int[] pixels,int width,int height) {
+        long red=0,green=0,blue=0,count=0;
+        for(int x=0;x<width;x++) {
+            int top=pixels[x],bottom=pixels[(height-1)*width+x];
+            red+=Color.red(top)+Color.red(bottom); green+=Color.green(top)+Color.green(bottom); blue+=Color.blue(top)+Color.blue(bottom); count+=2;
+        }
+        for(int y=1;y<height-1;y++) {
+            int left=pixels[y*width],right=pixels[y*width+width-1];
+            red+=Color.red(left)+Color.red(right); green+=Color.green(left)+Color.green(right); blue+=Color.blue(left)+Color.blue(right); count+=2;
+        }
+        int bg=Color.rgb((int)(red/count),(int)(green/count),(int)(blue/count));
+        int nx=Math.min(36,width),ny=Math.min(36,height);
+        ArrayList<int[]> selected=new ArrayList<>();
         for(int j=0;j<ny;j++) for(int i=0;i<nx;i++) {
-            int px=Math.min(tw-1,(i*tw)/(nx-1)),py=Math.min(th-1,(j*th)/(ny-1));
-            int a=target[py*tw+px],b=screen[(y+py)*sw+x+px];
-            int delta=Math.abs(Color.red(a)-Color.red(b))+Math.abs(Color.green(a)-Color.green(b))+Math.abs(Color.blue(a)-Color.blue(b));
-            if(delta>80 && ++mismatch>allowed) return false;
+            int x=Math.min(width-1,(i*width)/(nx-1)),y=Math.min(height-1,(j*height)/(ny-1));
+            int color=pixels[y*width+x];
+            if(colorDistance(color,bg)>=105) selected.add(new int[]{x,y,color});
+        }
+        if(selected.size()<8) {
+            selected.clear();
+            for(int j=0;j<ny;j++) for(int i=0;i<nx;i++) {
+                int x=Math.min(width-1,(i*width)/(nx-1)),y=Math.min(height-1,(j*height)/(ny-1));
+                selected.add(new int[]{x,y,pixels[y*width+x]});
+            }
+        }
+        int limit=Math.min(320,selected.size());
+        int[][] result=new int[limit][3];
+        for(int i=0;i<limit;i++) result[i]=selected.get((int)((long)i*selected.size()/limit));
+        return result;
+    }
+
+    private boolean verifyCandidate(int[] screen,int sw,int[][] features,int x,int y) {
+        int mismatch=0,allowed=Math.max(2,features.length/12);
+        for(int[] feature:features) {
+            int actual=screen[(y+feature[1])*sw+x+feature[0]];
+            if(colorDistance(feature[2],actual)>230&&++mismatch>allowed) return false;
         }
         return true;
+    }
+
+    private int colorDistance(int a,int b) {
+        return Math.abs(Color.red(a)-Color.red(b))+Math.abs(Color.green(a)-Color.green(b))+Math.abs(Color.blue(a)-Color.blue(b));
     }
 
     private void tap(int x,int y) {
