@@ -288,25 +288,40 @@ public class ImageTapService extends AccessibilityService {
     private Bitmap loadStep(int step) { return BitmapFactory.decodeFile(stepFile(step+1).getAbsolutePath()); }
 
     private int[] find(Bitmap screen,Bitmap target) {
+        float[] scales={1f,0.9f,1.1f,0.8f,1.2f,0.7f,1.3f};
+        for(float scale:scales) {
+            int tw=Math.max(8,Math.round(target.getWidth()*scale));
+            int th=Math.max(8,Math.round(target.getHeight()*scale));
+            if(tw>screen.getWidth()||th>screen.getHeight()) continue;
+            Bitmap variant=(tw==target.getWidth()&&th==target.getHeight())
+                    ?target:Bitmap.createScaledBitmap(target,tw,th,true);
+            int[] point=findAtScale(screen,variant);
+            if(variant!=target) variant.recycle();
+            if(point!=null) return point;
+        }
+        return null;
+    }
+
+    private int[] findAtScale(Bitmap screen,Bitmap target) {
         int sw=screen.getWidth(),sh=screen.getHeight(),tw=target.getWidth(),th=target.getHeight();
-        if (tw<8||th<8||tw>sw||th>sh) return null;
         int[] s=new int[sw*sh],t=new int[tw*th];
         screen.getPixels(s,0,sw,0,0,sw,sh); target.getPixels(t,0,tw,0,0,tw,th);
-        int nx=Math.min(13,tw),ny=Math.min(11,th),total=nx*ny,k=0; int[][] points=new int[total][2];
+        int nx=Math.min(9,tw),ny=Math.min(7,th),total=nx*ny,k=0;
+        int[][] points=new int[total][2];
         for(int j=0;j<ny;j++) for(int i=0;i<nx;i++) {
             points[k][0]=Math.min(tw-1,(i*tw)/(nx-1)); points[k][1]=Math.min(th-1,(j*th)/(ny-1)); k++;
         }
-        int allowedMismatch=Math.max(4,total/10);
-        for(int y=0;y<=sh-th;y+=3) for(int x=0;x<=sw-tw;x+=3) {
+        int allowedMismatch=Math.max(5,total/3);
+        for(int y=0;y<=sh-th;y+=4) for(int x=0;x<=sw-tw;x+=4) {
             int mismatch=0;
             for(int n=0;n<total;n++) {
                 int px=points[n][0],py=points[n][1];
                 int a=t[py*tw+px],b=s[(y+py)*sw+x+px];
                 int delta=Math.abs(Color.red(a)-Color.red(b))+Math.abs(Color.green(a)-Color.green(b))+Math.abs(Color.blue(a)-Color.blue(b));
-                if(delta>90&&++mismatch>allowedMismatch) break;
+                if(delta>125&&++mismatch>allowedMismatch) break;
             }
             if(mismatch<=allowedMismatch) {
-                for(int oy=-2;oy<=2;oy++) for(int ox=-2;ox<=2;ox++) {
+                for(int oy=-3;oy<=3;oy++) for(int ox=-3;ox<=3;ox++) {
                     int exactX=x+ox,exactY=y+oy;
                     if(exactX>=0&&exactY>=0&&exactX+tw<=sw&&exactY+th<=sh
                             &&verifyCandidate(s,t,sw,tw,th,exactX,exactY))
@@ -318,13 +333,13 @@ public class ImageTapService extends AccessibilityService {
     }
 
     private boolean verifyCandidate(int[] screen,int[] target,int sw,int tw,int th,int x,int y) {
-        int nx=Math.min(21,tw),ny=Math.min(19,th),total=nx*ny,mismatch=0;
-        int allowed=Math.max(4,total/30);
+        int nx=Math.min(15,tw),ny=Math.min(13,th),total=nx*ny,mismatch=0;
+        int allowed=Math.max(5,total/8);
         for(int j=0;j<ny;j++) for(int i=0;i<nx;i++) {
             int px=Math.min(tw-1,(i*tw)/(nx-1)),py=Math.min(th-1,(j*th)/(ny-1));
             int a=target[py*tw+px],b=screen[(y+py)*sw+x+px];
             int delta=Math.abs(Color.red(a)-Color.red(b))+Math.abs(Color.green(a)-Color.green(b))+Math.abs(Color.blue(a)-Color.blue(b));
-            if(delta>55 && ++mismatch>allowed) return false;
+            if(delta>80 && ++mismatch>allowed) return false;
         }
         return true;
     }
